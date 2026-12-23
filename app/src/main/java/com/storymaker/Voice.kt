@@ -106,14 +106,14 @@ fun narrate(model: File, story: String, speaker: Int, out: File, status: (String
                         val id = style.speaker ?: speaker
                         val speed = style.speed / style.pitch
                         val saved = File(cache, hash("$NAME|$id|$speed|${part.text}"))
-                        val samples = if (saved.exists()) {
+                        val raw = if (saved.exists()) {
                             saved.setLastModified(System.currentTimeMillis())
                             load(saved)
                         } else {
                             val engine = tts ?: newEngine(model).also { tts = it }
                             engine.generate(part.text, id, speed).samples.also { if (it.isNotEmpty()) save(saved, it) }
                         }
-                        val voiced = shift(samples, style.pitch)
+                        val voiced = shift(raw, style.pitch)
                         val start = samples
                         val gap = (style.gap * rate).toInt()
                         val bytes = ByteBuffer.allocate((voiced.size + gap) * 2).order(ByteOrder.LITTLE_ENDIAN)
