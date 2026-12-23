@@ -7,6 +7,8 @@ Upload a project zip to the root of the repo. **Actions** unzips it, removes the
 If `.github/workflows/build.yml` itself changes, edit that file by hand.
 
 ## Use
+With one background video it plays as it is, muted. With two or more they run at 5x and switch every 15 s.
+
 The first preview downloads the voice (about 100 MB). Keep the app open while it exports.
 
 ## Moods and effects

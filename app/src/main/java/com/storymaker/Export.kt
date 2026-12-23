@@ -62,12 +62,32 @@ private fun durationMs(context: Context, uri: Uri): Long {
 }
 
 /**
- * Each background lasts 15 s on screen at 5x speed, so it uses 75 s of footage.
+ * One video only: normal speed, whole picture, just muted. It repeats if the story is longer
+ * and stops when the story ends.
+ */
+private fun singleVideo(uri: Uri, length: Long, totalMs: Long): List<EditedMediaItem> {
+    // Scaling keeps the shape of the picture and lets the captions fit.
+    val effects = Effects(emptyList(), listOf(Presentation.createForShortSide(720)))
+    return (0 until totalMs step length).map { start ->
+        val clip = MediaItem.ClippingConfiguration.Builder()
+            .setEndPositionMs(minOf(length, totalMs - start))
+            .build()
+        EditedMediaItem.Builder(MediaItem.Builder().setUri(uri).setClippingConfiguration(clip).build())
+            .setDurationUs(length * 1000)
+            .setRemoveAudio(true)
+            .setEffects(effects)
+            .build()
+    }
+}
+
+/**
+ * With two or more videos, each background lasts 15 s on screen at 5x speed, so it uses 75 s of footage.
  * A shorter video loops to fill its 15 s. A video that comes round again continues where it left off.
  */
 private fun backgroundItems(context: Context, clips: List<Uri>, totalMs: Long): List<EditedMediaItem> {
     val usable = clips.map { it to durationMs(context, it) }.filter { it.second >= 500 }
     require(usable.isNotEmpty()) { "Could not read those videos" }
+    if (clips.size == 1) return singleVideo(usable[0].first, usable[0].second, totalMs)
 
     val offsets = LongArray(usable.size)
     val effects = Effects(
