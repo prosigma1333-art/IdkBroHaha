@@ -13,16 +13,20 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 
 data class Caption(val startUs: Long, val endUs: Long, val text: String)
 data class Narration(val wav: File, val captions: List<Caption>, val durationUs: Long)
 
-private const val NAME = "kokoro-int8-en-v0_19"
+// Full-precision model: the int8 one is smaller but tends to run slower on phone CPUs.
+private const val NAME = "kokoro-en-v0_19"
+private const val RATE = 24_000
 private const val MODEL_URL =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$NAME.tar.bz2"
 
-/** Downloads the Kokoro voice model once (about 100 MB) and returns its folder. */
+/** Downloads the Kokoro voice model once (about 300 MB) and returns its folder. */
 fun ensureModel(context: Context, status: (String) -> Unit): File {
+    File(context.filesDir, "kokoro-int8-en-v0_19").deleteRecursively() // old, slower voice
     val dir = File(context.filesDir, NAME)
     if (dir.exists()) return dir
 
@@ -79,21 +83,10 @@ fun narrate(model: File, story: String, speaker: Int, out: File, status: (String
     val total = parts.count { it is Part.Line }
     require(total > 0) { "Write a story first" }
 
-    val tts = OfflineTts(
-        config = OfflineTtsConfig(
-            model = OfflineTtsModelConfig(
-                kokoro = OfflineTtsKokoroModelConfig(
-                    model = File(model, "model.int8.onnx").path,
-                    voices = File(model, "voices.bin").path,
-                    tokens = File(model, "tokens.txt").path,
-                    dataDir = File(model, "espeak-ng-data").path,
-                ),
-                numThreads = 4,
-            )
-        )
-    )
+    val cache = File(out.parentFile, "sentences").apply { mkdirs() }
+    var tts: OfflineTts? = null // only loaded if some sentence is new
     try {
-        val rate = tts.sampleRate()
+        val rate = RATE
         val captions = mutableListOf<Caption>()
         var samples = 0L
         RandomAccessFile(out, "rw").use { wav ->
@@ -110,8 +103,17 @@ fun narrate(model: File, story: String, speaker: Int, out: File, status: (String
                     is Part.Line -> {
                         status("Voicing sentence ${++spoken} of $total…")
                         val style = part.style
-                        val audio = tts.generate(part.text, style.speaker ?: speaker, style.speed / style.pitch)
-                        val voiced = shift(audio.samples, style.pitch)
+                        val id = style.speaker ?: speaker
+                        val speed = style.speed / style.pitch
+                        val saved = File(cache, hash("$NAME|$id|$speed|${part.text}"))
+                        val samples = if (saved.exists()) {
+                            saved.setLastModified(System.currentTimeMillis())
+                            load(saved)
+                        } else {
+                            val engine = tts ?: newEngine(model).also { tts = it }
+                            engine.generate(part.text, id, speed).samples.also { if (it.isNotEmpty()) save(saved, it) }
+                        }
+                        val voiced = shift(samples, style.pitch)
                         val start = samples
                         val gap = (style.gap * rate).toInt()
                         val bytes = ByteBuffer.allocate((voiced.size + gap) * 2).order(ByteOrder.LITTLE_ENDIAN)
@@ -134,6 +136,46 @@ fun narrate(model: File, story: String, speaker: Int, out: File, status: (String
         }
         return Narration(out, captions, samples * 1_000_000 / rate)
     } finally {
-        tts.release()
+        tts?.release()
+        trim(cache)
+    }
+}
+
+private fun newEngine(model: File) = OfflineTts(
+    config = OfflineTtsConfig(
+        model = OfflineTtsModelConfig(
+            kokoro = OfflineTtsKokoroModelConfig(
+                model = File(model, "model.onnx").path,
+                voices = File(model, "voices.bin").path,
+                tokens = File(model, "tokens.txt").path,
+                dataDir = File(model, "espeak-ng-data").path,
+            ),
+            numThreads = 4,
+        )
+    )
+)
+
+private fun hash(text: String) = MessageDigest.getInstance("SHA-256")
+    .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+
+private fun save(file: File, samples: FloatArray) {
+    val bytes = ByteBuffer.allocate(samples.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+    bytes.asFloatBuffer().put(samples)
+    val temp = File(file.path + ".tmp") // so a killed app never leaves half a sentence
+    temp.writeBytes(bytes.array())
+    temp.renameTo(file)
+}
+
+private fun load(file: File): FloatArray {
+    val floats = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+    return FloatArray(floats.remaining()).also { floats.get(it) }
+}
+
+/** Keeps the most recently used 200 MB of spoken sentences. */
+private fun trim(cache: File) {
+    var size = 0L
+    cache.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach {
+        size += it.length()
+        if (size > 200_000_000) it.delete()
     }
 }
