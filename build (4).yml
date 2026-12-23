@@ -1,0 +1,49 @@
+name: Unzip and build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build-${{ github.ref }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+      - name: Unzip uploaded zips
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          [ ${#zips[@]} -eq 0 ] && exit 0
+          # oldest upload first, so the newest one wins
+          for z in "${zips[@]}"; do echo "$(git log -1 --format=%ct -- "$z") $z"; done | sort -n | cut -d' ' -f2- > /tmp/order
+          while IFS= read -r z; do
+            unzip -tq "$z"
+            # drop old source files, so ones removed from the new zip don't linger
+            if unzip -Z1 "$z" | grep -q '^app/src/'; then rm -rf app/src; fi
+            # GitHub does not let a workflow change workflow files, so .github is skipped
+            unzip -oq "$z" -x '.github/*' '.git/*'
+            rm -- "$z"
+          done < /tmp/order
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Unzip upload"
+          git push
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StoryMaker-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
